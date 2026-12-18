@@ -99,6 +99,60 @@ class NeuralNetwork:
         print("network layers:", self.layers, "| activation:", self.act)
         return self.weights, self.biases, self.act
 
+    # helper function to determine the used activation function
+    def activation_derivative(self, Z):
+        if self.act == "relu":
+            return relu_derivative(Z)
+        return sigmoid_derivative(Z)
+
+    # Calculate the gradients
+    def backward(self, y, output, cache):
+        m = y.shape[0]
+
+        # Gradients for all layers
+        dW = [None] * len(self.weights)
+        db = [None] * len(self.biases)
+
+        # delta = dL/dZ
+        # For sigmoid + binary cross-entropy:
+        # delta = output - y
+        delta = output - y
+
+        # dW = A_previous.T @ delta / m
+        # db = sum(delta) / m
+        dW[-1] = cache["A"][-2].T @ delta / m
+        db[-1] = np.sum(delta, axis=0, keepdims=True) / m
+
+
+        # Move backward through hidden layers
+        for l in range(len(self.weights) - 2, -1, -1):
+
+            # delta_current =
+            # delta_next @ W_next.T * activation_derivative(Z_current)
+
+            delta = (
+                delta @ self.weights[l + 1].T
+            ) * self.activation_derivative(cache["Z"][l])
+
+            # Calculate gradients using previous layer activations
+            dW[l] = cache["A"][l].T @ delta / m
+            db[l] = np.sum(delta, axis=0, keepdims=True) / m
+
+        return dW, db
+
+    # update the parameters
+    def update_parameters(self, dW, db, learning_rate=0.01):
+
+        for l in range(len(self.weights)):
+
+            # W = W - learning_rate * dW
+            self.weights[l] -= learning_rate * dW[l]
+
+            # b = b - learning_rate * db
+            self.biases[l] -= learning_rate * db[l]
+
+
+
 
 if __name__ == "__main__":
     from prepare_pneumoniamnist import OUTPUT_PATH
