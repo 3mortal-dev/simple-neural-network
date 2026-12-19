@@ -177,29 +177,26 @@ class NeuralNetwork:
         dW = [None] * len(self.weights)
         db = [None] * len(self.biases)
 
-        # delta = dL/dZ
-        # For sigmoid + binary cross-entropy:
-        # delta = output - y
+        # d l/a * d a/z
+        # d l/z 
         delta = output - y
 
-        # dW = A_previous.T @ delta / m
-        # db = sum(delta) / m
-        dW[-1] = cache["A"][-2].T @ delta / m
-        db[-1] = np.sum(delta, axis=0, keepdims=True) / m
+        dW[-1] = cache["A"][-2].T @ delta / m # d z/w = a from the previous layer
+        db[-1] = np.sum(delta, axis=0, keepdims=True) / m # d z\b = 1
 
         # Move backward through hidden layers
         for l in range(len(self.weights) - 2, -1, -1):
 
-            # delta_current =
-            # delta_next @ W_next.T * activation_derivative(Z_current)
-
+            # delta_current = d l/z
+            # delta_current = (d l/z next) * (d z next/a ) * (d a/z) 
+            # delta_current = delta_next * layer weights * activation_derivative
             delta = (
                 delta @ self.weights[l + 1].T
             ) * self.activation_derivative(cache["Z"][l])
 
-            # Calculate gradients using previous layer activations
-            dW[l] = cache["A"][l].T @ delta / m
-            db[l] = np.sum(delta, axis=0, keepdims=True) / m
+            # Calculate gradients
+            dW[l] = cache["A"][l].T @ delta / m # d z/w = a from the previous layer
+            db[l] = np.sum(delta, axis=0, keepdims=True) / m # d z\b = 1
 
         return dW, db
 
