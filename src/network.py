@@ -1,4 +1,37 @@
+from pathlib import Path
+from urllib.request import urlretrieve
 import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+INPUT_PATH = DATA_DIR / "pneumoniamnist.npz"
+OUTPUT_PATH = DATA_DIR / "pneumoniamnist_prepared.npz"
+DATA_URL = "https://zenodo.org/records/10519652/files/pneumoniamnist.npz?download=1"
+
+
+def download_if_missing(path: Path, url: str = DATA_URL):
+    if path.exists():
+        print(f"Found existing dataset at {path}")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading pneumoniamnist.npz to {path} ...")
+    urlretrieve(url, path)
+    print("Download complete.")
+
+def deduplicate(X, y):
+    seen = set()
+    keep = []
+    for i, img in enumerate(X):
+        h = img.tobytes()
+        if h not in seen:
+            seen.add(h)
+            keep.append(i)
+    return X[keep], y[keep]
+
+
+def drop_overlap(X, y, ref_hashes):
+    keep = np.array([img.tobytes() not in ref_hashes for img in X])
+    return X[keep], y[keep], int((~keep).sum())
 
 
 # activation functions
@@ -17,7 +50,6 @@ def relu_derivative(z):
     return (z > 0).astype(float)
 
 
-# ask again until the user writes a number bigger than 0
 def read_positive_int(message):
     while True:
         text = input(message)
@@ -69,7 +101,7 @@ class NeuralNetwork:
     def forward(self, X):
         A = X
         Z_list = []
-        A_list = [X]   # A_list[0] is the input
+        A_list = [X] 
 
         # hidden layers
         for i in range(len(self.weights) - 1):
@@ -152,19 +184,242 @@ class NeuralNetwork:
             self.biases[l] -= learning_rate * db[l]
 
 
+def compute_loss(y_true, y_pred):
+
+    epsilon = 1e-15
+
+    y_true = np.asarray(y_true).reshape(-1, 1)
+    y_pred = np.asarray(y_pred).reshape(-1, 1)
+
+    y_pred = np.clip(
+        y_pred,
+        epsilon,
+        1 - epsilon
+    )
+
+    loss = -np.mean(
+        y_true * np.log(y_pred)
+        + (1 - y_true) * np.log(1 - y_pred)
+    )
+
+    return loss
+
+def calculate_accuracy(y_true, y_pred):
+
+    y_true = np.asarray(y_true).reshape(-1)
+    y_pred = np.asarray(y_pred).reshape(-1)
+
+    predicted_classes = (y_pred >= 0.5).astype(int)
+
+    accuracy = np.mean(predicted_classes == y_true)
+
+    return accuracy
+
+def predict(model, image):
+
+    image = np.asarray(image)
+    image = image.reshape(1, -1)
+
+    probabilities, cache = model.forward(image)
+
+    probability = float(probabilities[0, 0])
+
+    predicted_class = 1 if probability >= 0.5 else 0
+
+    class_names = {
+        0: "Normal",
+        1: "Pneumonia"
+    }
+
+    print("Predicted Class:", class_names[predicted_class])
+
+    return predicted_class
+
+def evaluate(model, X_test, y_test):
+
+    predictions, cache = model.forward(X_test)
+
+    test_loss = compute_loss(y_test, predictions)
+
+    test_accuracy = calculate_accuracy(
+        y_test,
+        predictions
+    )
+
+    print("Test Loss:", test_loss)
+    print("Test Accuracy:", test_accuracy * 100, "%")
+
+    return test_loss, test_accuracy
 
 
-if __name__ == "__main__":
-    from prepare_pneumoniamnist import OUTPUT_PATH
+def train(model, X_train, y_train,
+          X_val, y_val,
+          epochs=10,
+          batch_size=64,
+          learning_rate=0.01):
 
-    data = np.load(OUTPUT_PATH)
-    X_train, y_train = data["X_train"], data["y_train"]
+    y_train = np.asarray(y_train).reshape(-1, 1)
+    y_val = np.asarray(y_val).reshape(-1, 1)
 
-    nn = NeuralNetwork(X_train.shape[1])
-    weights, biases, act = nn.build_network()
+    if batch_size <= 0:
+        raise ValueError("Batch size must be positive")
 
-    output, cache = nn.forward(X_train[:5])
-    print("output shape:", output.shape)
-    print("probability of pneumonia:", output.ravel())
-    print("predicted classes:", (output >= 0.5).astype(int).ravel())
-    print("real classes:     ", y_train[:5].astype(int).ravel())
+    best_val_loss = float("inf")
+    best_weights = None
+    best_biases = None
+
+    for epoch in range(epochs):
+
+        indices = np.random.permutation(len(X_train))
+
+        X_shuffled = X_train[indices]
+        y_shuffled = y_train[indices]
+
+        total_loss = 0
+
+        for start in range(0, len(X_train), batch_size):
+
+            end = start + batch_size
+
+            X_batch = X_shuffled[start:end]
+            y_batch = y_shuffled[start:end]
+
+            # Forward
+            output, cache = model.forward(X_batch)
+
+            # Loss
+            loss = compute_loss(y_batch, output)
+
+            # Backpropagation
+            dW, db = model.backward(
+                y_batch, output, cache
+            )
+
+            # Update
+            model.update_parameters(
+                dW, db, learning_rate
+            )
+
+            total_loss += loss * len(X_batch)
+
+        train_loss = total_loss / len(X_train)
+
+        # Validation
+        val_output, _ = model.forward(X_val)
+
+        val_loss = compute_loss(y_val, val_output)
+
+        val_accuracy = calculate_accuracy(
+            y_val, val_output
+        )
+
+        # Save best model
+        if val_loss < best_val_loss:
+
+            best_val_loss = val_loss
+
+            best_weights = [
+                w.copy() for w in model.weights
+            ]
+
+            best_biases = [
+                b.copy() for b in model.biases
+            ]
+
+        print(f"Epoch {epoch + 1}/{epochs}")
+        print(f"Training Loss: {train_loss:.4f}")
+        print(f"Validation Loss: {val_loss:.4f}")
+        print(f"Validation Accuracy: {val_accuracy * 100:.2f}%")
+        print("-" * 35)
+
+    # Restore best parameters
+    model.weights = best_weights
+    model.biases = best_biases
+
+    print("Best Validation Loss:", best_val_loss)
+
+    return model
+
+
+# Load dataset
+data = np.load(OUTPUT_PATH)
+
+X_train = data["X_train"]
+y_train = data["y_train"]
+
+X_val = data["X_val"]
+y_val = data["y_val"]
+
+X_test = data["X_test"]
+y_test = data["y_test"]
+
+
+# Create model
+nn = NeuralNetwork(X_train.shape[1])
+
+nn.build_network()
+
+
+# Train model
+nn = train(
+    nn,
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    epochs=10,
+    batch_size=64,
+    learning_rate=0.01
+)
+
+
+# Evaluate model on the full test set
+def evaluate(model, X_test, y_test):
+    predictions, cache = model.forward(X_test)
+    test_loss = compute_loss(y_test, predictions)
+    test_accuracy = calculate_accuracy(y_test, predictions)
+
+    y_true = np.asarray(y_test).reshape(-1)
+    y_pred = (np.asarray(predictions).reshape(-1) >= 0.5).astype(int)
+
+    tp = np.sum((y_true == 1) & (y_pred == 1))
+    fp = np.sum((y_true == 0) & (y_pred == 1))
+    fn = np.sum((y_true == 1) & (y_pred == 0))
+
+    precision = tp / (tp + fp + 1e-15)
+    recall = tp / (tp + fn + 1e-15)
+    f1 = 2 * (precision * recall) / (precision + recall + 1e-15)
+
+    print(f"Test Loss: {test_loss:.4f}")
+    print(f"Test Accuracy: {test_accuracy * 100:.2f}%")
+    print(f"Precision: {precision * 100:.2f}%")
+    print(f"Recall: {recall * 100:.2f}%")
+    print(f"F1-Score: {f1 * 100:.2f}%")
+    return test_loss, test_accuracy
+
+evaluate(nn, X_test, y_test)
+
+# Predict 5 test samples
+print("\nTesting 5 test samples:")
+
+class_names = {
+    0: "Normal",
+    1: "Pneumonia"
+}
+
+correct = 0
+
+for i in range(5):
+    actual_class = int(y_test[i][0])
+    predicted_class = predict(nn, X_test[i])
+
+    if predicted_class == actual_class:
+        correct += 1
+
+    print(f"Image {i + 1}/5")
+    print("Actual:", class_names[actual_class])
+    print("Predicted:", class_names[predicted_class])
+    print("Correct:", predicted_class == actual_class)
+    print("-" * 35)
+
+print(f"\nCorrect out of 5: {correct}/5")
