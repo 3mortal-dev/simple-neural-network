@@ -18,6 +18,7 @@ def download_if_missing(path: Path, url: str = DATA_URL):
     urlretrieve(url, path)
     print("Download complete.")
 
+
 def deduplicate(X, y):
     seen = set()
     keep = []
@@ -34,17 +35,51 @@ def drop_overlap(X, y, ref_hashes):
     return X[keep], y[keep], int((~keep).sum())
 
 
+def prepare_data():
+    if OUTPUT_PATH.exists():
+        return
+    download_if_missing(INPUT_PATH)
+    raw = np.load(INPUT_PATH)
+
+    X_train, y_train = raw["train_images"], raw["train_labels"]
+    X_val, y_val = raw["val_images"], raw["val_labels"]
+    X_test, y_test = raw["test_images"], raw["test_labels"]
+
+    X_train, y_train = deduplicate(X_train, y_train)
+    train_hashes = {img.tobytes() for img in X_train}
+    X_val, y_val, _ = drop_overlap(X_val, y_val, train_hashes)
+    X_test, y_test, _ = drop_overlap(X_test, y_test, train_hashes)
+
+    X_train = X_train.reshape(len(X_train), -1).astype(np.float32) / 255.0
+    X_val = X_val.reshape(len(X_val), -1).astype(np.float32) / 255.0
+    X_test = X_test.reshape(len(X_test), -1).astype(np.float32) / 255.0
+
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        OUTPUT_PATH,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        X_test=X_test,
+        y_test=y_test
+    )
+
+
 # activation functions
 def sigmoid(z):
     z = np.clip(z, -500, 500)   # stop overflow in exp
     return 1 / (1 + np.exp(-z))
 
+
 def sigmoid_derivative(z):
     s = sigmoid(z)
     return s * (1 - s)
 
+
 def relu(z):
     return np.maximum(0, z)
+
 
 def relu_derivative(z):
     return (z > 0).astype(float)
@@ -83,7 +118,6 @@ class NeuralNetwork:
 
     # make the weights and biases of every layer
     def init_parameters(self, layers, act):
-        # layers = [input size, hidden1, hidden2, ..., output size]
         np.random.seed(42)
         weights = []
         biases = []
@@ -119,7 +153,6 @@ class NeuralNetwork:
         Z_list.append(Z)
         A_list.append(A)
 
-        # cache is needed by member 3 in backpropagation
         cache = {"Z": Z_list, "A": A_list}
         return A, cache
 
@@ -131,7 +164,6 @@ class NeuralNetwork:
         print("network layers:", self.layers, "| activation:", self.act)
         return self.weights, self.biases, self.act
 
-    # helper function to determine the used activation function
     def activation_derivative(self, Z):
         if self.act == "relu":
             return relu_derivative(Z)
@@ -154,7 +186,6 @@ class NeuralNetwork:
         # db = sum(delta) / m
         dW[-1] = cache["A"][-2].T @ delta / m
         db[-1] = np.sum(delta, axis=0, keepdims=True) / m
-
 
         # Move backward through hidden layers
         for l in range(len(self.weights) - 2, -1, -1):
@@ -204,6 +235,7 @@ def compute_loss(y_true, y_pred):
 
     return loss
 
+
 def calculate_accuracy(y_true, y_pred):
 
     y_true = np.asarray(y_true).reshape(-1)
@@ -214,6 +246,7 @@ def calculate_accuracy(y_true, y_pred):
     accuracy = np.mean(predicted_classes == y_true)
 
     return accuracy
+
 
 def predict(model, image):
 
@@ -235,20 +268,28 @@ def predict(model, image):
 
     return predicted_class
 
+
 def evaluate(model, X_test, y_test):
-
     predictions, cache = model.forward(X_test)
-
     test_loss = compute_loss(y_test, predictions)
+    test_accuracy = calculate_accuracy(y_test, predictions)
 
-    test_accuracy = calculate_accuracy(
-        y_test,
-        predictions
-    )
+    y_true = np.asarray(y_test).reshape(-1)
+    y_pred = (np.asarray(predictions).reshape(-1) >= 0.5).astype(int)
 
-    print("Test Loss:", test_loss)
-    print("Test Accuracy:", test_accuracy * 100, "%")
+    tp = np.sum((y_true == 1) & (y_pred == 1))
+    fp = np.sum((y_true == 0) & (y_pred == 1))
+    fn = np.sum((y_true == 1) & (y_pred == 0))
 
+    precision = tp / (tp + fp + 1e-15)
+    recall = tp / (tp + fn + 1e-15)
+    f1 = 2 * (precision * recall) / (precision + recall + 1e-15)
+
+    print(f"Test Loss: {test_loss:.4f}")
+    print(f"Test Accuracy: {test_accuracy * 100:.2f}%")
+    print(f"Precision: {precision * 100:.2f}%")
+    print(f"Recall: {recall * 100:.2f}%")
+    print(f"F1-Score: {f1 * 100:.2f}%")
     return test_loss, test_accuracy
 
 
@@ -341,7 +382,8 @@ def train(model, X_train, y_train,
     return model
 
 
-# Load dataset
+# Prepare and load dataset
+prepare_data()
 data = np.load(OUTPUT_PATH)
 
 X_train = data["X_train"]
@@ -374,29 +416,6 @@ nn = train(
 
 
 # Evaluate model on the full test set
-def evaluate(model, X_test, y_test):
-    predictions, cache = model.forward(X_test)
-    test_loss = compute_loss(y_test, predictions)
-    test_accuracy = calculate_accuracy(y_test, predictions)
-
-    y_true = np.asarray(y_test).reshape(-1)
-    y_pred = (np.asarray(predictions).reshape(-1) >= 0.5).astype(int)
-
-    tp = np.sum((y_true == 1) & (y_pred == 1))
-    fp = np.sum((y_true == 0) & (y_pred == 1))
-    fn = np.sum((y_true == 1) & (y_pred == 0))
-
-    precision = tp / (tp + fp + 1e-15)
-    recall = tp / (tp + fn + 1e-15)
-    f1 = 2 * (precision * recall) / (precision + recall + 1e-15)
-
-    print(f"Test Loss: {test_loss:.4f}")
-    print(f"Test Accuracy: {test_accuracy * 100:.2f}%")
-    print(f"Precision: {precision * 100:.2f}%")
-    print(f"Recall: {recall * 100:.2f}%")
-    print(f"F1-Score: {f1 * 100:.2f}%")
-    return test_loss, test_accuracy
-
 evaluate(nn, X_test, y_test)
 
 # Predict 5 test samples
